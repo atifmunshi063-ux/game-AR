@@ -1,0 +1,6 @@
+{
+  "name": "Reality Strike — AR Tactical Shooter",
+  "description": "Real-time WebXR & Live-Camera AR first-person drone shooting game with 3D procedural drones, energy blaster, and Unity 6 ARCore C# project architecture.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
