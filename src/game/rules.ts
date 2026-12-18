@@ -164,7 +164,6 @@ export function getWaveConfig(wave: number, mode: GameMode): WaveConfig {
     };
   }
 
-  // Survival mode progressive multi-knob ramp
   const maxConcurrent = Math.min(9, 3 + Math.floor(safeWave * 0.8));
   const speedMultiplier = 0.88 + Math.min(0.85, (safeWave - 1) * 0.11);
   const spawnIntervalSec = Math.max(0.65, 1.85 - (safeWave - 1) * 0.14);
@@ -253,4 +252,47 @@ export function getPerformanceRank(score: number, accuracy: number): 'S' | 'A' |
   if (composite >= 3000) return 'A';
   if (composite >= 1400) return 'B';
   return 'C';
+}
+
+export function isLandscapeViewport(width: number, height: number): boolean {
+  if (width <= 0 || height <= 0) return true;
+  return width >= height;
+}
+
+export function generateRoomCode(seed = Math.random()): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  let val = Math.abs(seed);
+  for (let i = 0; i < 6; i++) {
+    val = (val * 9301 + 49297) % 233280;
+    const idx = Math.floor((val / 233280) * chars.length) % chars.length;
+    code += chars[idx];
+  }
+  return code;
+}
+
+export function normalizeRoomCode(input: string): string {
+  return input.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+}
+
+export function isValidRoomCode(code: string): boolean {
+  return /^[A-Z0-9]{6}$/.test(normalizeRoomCode(code));
+}
+
+export function getLevelProgress(totalXp: number): {
+  level: number;
+  currentXp: number;
+  nextLevelXp: number;
+  progressPct: number;
+} {
+  const safeXp = Math.max(0, Math.floor(totalXp));
+  const xpPerLevel = 1000;
+  const level = Math.floor(safeXp / xpPerLevel) + 1;
+  const currentXp = safeXp % xpPerLevel;
+  return {
+    level,
+    currentXp,
+    nextLevelXp: xpPerLevel,
+    progressPct: Math.round((currentXp / xpPerLevel) * 100),
+  };
 }

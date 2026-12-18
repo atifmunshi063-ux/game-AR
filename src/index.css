@@ -6,6 +6,14 @@
   --font-mono: "JetBrains Mono", monospace;
 }
 
+:root {
+  --rs-obsidian: #080a0f;
+  --rs-crimson: #ff3b5c;
+  --rs-cyan: #00d9ff;
+  --rs-white: #ffffff;
+  --rs-grey: #9aa3b2;
+}
+
 @layer base {
   html,
   body,
@@ -15,8 +23,10 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #06090f;
+    background-color: #080a0f;
+    color: #ffffff;
     font-family: var(--font-sans);
+    touch-action: manipulation;
   }
 }
 
@@ -31,8 +41,15 @@
 
 .hud-text-stroke {
   text-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.9),
-    0 0 12px rgba(0, 0, 0, 0.65);
+    0 1px 2px rgba(0, 0, 0, 0.92),
+    0 0 12px rgba(0, 0, 0, 0.7);
+}
+
+.safe-area-hud {
+  padding-top: max(0.65rem, env(safe-area-inset-top));
+  padding-right: max(0.85rem, env(safe-area-inset-right));
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+  padding-left: max(0.85rem, env(safe-area-inset-left));
 }
 
 @keyframes float-damage {
@@ -69,9 +86,34 @@
   animation: hit-marker-pop 0.18s ease-out forwards;
 }
 
+@keyframes rotate-phone-hint {
+  0%, 15% {
+    transform: rotate(0deg);
+  }
+  45%, 70% {
+    transform: rotate(-90deg);
+  }
+  90%, 100% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-rotate-phone {
+  animation: rotate-phone-hint 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Compact smartphone landscape height tuning (e.g., 844x390, 915x412) */
+@media (orientation: landscape) and (max-height: 460px) {
+  .compact-landscape-pad {
+    padding-top: max(0.45rem, env(safe-area-inset-top));
+    padding-bottom: max(0.45rem, env(safe-area-inset-bottom));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-damage,
-  .animate-hit-marker {
+  .animate-hit-marker,
+  .animate-rotate-phone {
     animation-duration: 0.01ms !important;
   }
 }

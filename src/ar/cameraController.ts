@@ -5,6 +5,53 @@ const _euler = new THREE.Euler();
 const _q0 = new THREE.Quaternion();
 const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
 
+export async function tryEnterFullscreenAndLockLandscape(): Promise<{
+  fullscreen: boolean;
+  locked: boolean;
+  message: string;
+}> {
+  if (typeof document === 'undefined') {
+    return { fullscreen: false, locked: false, message: 'Not in browser environment.' };
+  }
+
+  let fullscreen = Boolean(document.fullscreenElement);
+  if (!fullscreen && document.documentElement.requestFullscreen) {
+    try {
+      await document.documentElement.requestFullscreen();
+      fullscreen = true;
+    } catch {
+      fullscreen = false;
+    }
+  }
+
+  const orientation = window.screen?.orientation as
+    | (ScreenOrientation & { lock?: (mode: string) => Promise<void> })
+    | undefined;
+
+  if (orientation && typeof orientation.lock === 'function') {
+    try {
+      await orientation.lock('landscape');
+      return {
+        fullscreen,
+        locked: true,
+        message: 'Landscape orientation locked.',
+      };
+    } catch {
+      return {
+        fullscreen,
+        locked: false,
+        message: 'Browser does not allow programmatic orientation lock on this device; rotate manually to landscape.',
+      };
+    }
+  }
+
+  return {
+    fullscreen,
+    locked: false,
+    message: 'Screen Orientation lock API is unsupported on this browser.',
+  };
+}
+
 export class LiveCameraGyroController {
   private stream: MediaStream | null = null;
   private videoEl: HTMLVideoElement | null = null;
@@ -17,7 +64,7 @@ export class LiveCameraGyroController {
   private boundScreenOrientationHandler: (() => void) | null = null;
 
   public async startCamera(videoElement: HTMLVideoElement): Promise<boolean> {
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (typeof navigator.mediaDevices?.getUserMedia !== 'function') {
       return false;
     }
 
@@ -26,8 +73,8 @@ export class LiveCameraGyroController {
         audio: false,
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
         },
       });
       this.stream = stream;
@@ -86,6 +133,7 @@ export class LiveCameraGyroController {
     this.boundScreenOrientationHandler();
     window.addEventListener('deviceorientation', this.boundOrientationHandler, true);
     window.addEventListener('orientationchange', this.boundScreenOrientationHandler);
+    window.screen?.orientation?.addEventListener('change', this.boundScreenOrientationHandler);
     return true;
   }
 
@@ -96,6 +144,7 @@ export class LiveCameraGyroController {
     }
     if (this.boundScreenOrientationHandler) {
       window.removeEventListener('orientationchange', this.boundScreenOrientationHandler);
+      window.screen?.orientation?.removeEventListener('change', this.boundScreenOrientationHandler);
       this.boundScreenOrientationHandler = null;
     }
     this.hasGyroData = false;

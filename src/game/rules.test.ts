@@ -6,9 +6,14 @@ import {
   canFireWeapon,
   computeAccuracy,
   consumeAmmo,
+  generateRoomCode,
   getComboMultiplier,
+  getLevelProgress,
   getPerformanceRank,
   getWaveConfig,
+  isLandscapeViewport,
+  isValidRoomCode,
+  normalizeRoomCode,
   pickArchetype,
 } from './rules';
 
@@ -73,4 +78,21 @@ test('accuracy and performance rank compute cleanly', () => {
   assert.equal(computeAccuracy(15, 20), 75);
   assert.equal(getPerformanceRank(6000, 90), 'S');
   assert.equal(getPerformanceRank(400, 20), 'C');
+});
+
+test('landscape orientation and room code utilities validate cleanly', () => {
+  assert.equal(isLandscapeViewport(844, 390), true);
+  assert.equal(isLandscapeViewport(1440, 900), true);
+  assert.equal(isLandscapeViewport(390, 844), false);
+
+  const code = generateRoomCode(0.42);
+  assert.equal(code.length, 6);
+  assert.equal(isValidRoomCode(code), true);
+  assert.equal(normalizeRoomCode('rs-74a!'), 'RS74A');
+  assert.equal(isValidRoomCode('RS74'), false);
+
+  const lvl = getLevelProgress(13450);
+  assert.equal(lvl.level, 14);
+  assert.equal(lvl.currentXp, 450);
+  assert.equal(lvl.progressPct, 45);
 });

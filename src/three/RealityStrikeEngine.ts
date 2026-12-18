@@ -64,6 +64,8 @@ export interface HudSnapshot {
   accuracy: number;
   victory: boolean;
   crosshairLocked: boolean;
+  targetDistanceMeters: number | null;
+  elapsedSec: number;
 }
 
 export interface EngineCallbacks {
@@ -184,6 +186,8 @@ export class RealityStrikeEngine {
   private hitstopTimer = 0;
   private cameraTrauma = 0;
   private crosshairLocked = false;
+  private targetDistanceMeters: number | null = null;
+  private elapsedSec = 0;
 
   private wave = 1;
   private waveKills = 0;
@@ -199,6 +203,8 @@ export class RealityStrikeEngine {
   private pitch = 0;
   private targetYaw = 0;
   private targetPitch = 0;
+  private joystickX = 0;
+  private joystickY = 0;
   private keysPressed = new Set<string>();
   private isPointerDown = false;
   private pointerMovedDist = 0;
@@ -307,8 +313,9 @@ export class RealityStrikeEngine {
     this.scheduleNextTick();
   }
 
-  private handleResize(): void {
+  private handleResize = (): void => {
     if (this.disposed) return;
+    if (this.renderer.xr.isPresenting) return;
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     if (width <= 0 || height <= 0) return;
@@ -322,7 +329,7 @@ export class RealityStrikeEngine {
     }
     this.renderer.setSize(width, height);
     this.renderer.render(this.scene, this.camera);
-  }
+  };
 
   private bindEvents(): void {
     const canvas = this.renderer.domElement;
@@ -330,6 +337,8 @@ export class RealityStrikeEngine {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     canvas.addEventListener('pointerdown', this.onPointerDown);
@@ -342,6 +351,8 @@ export class RealityStrikeEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
 
     canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -470,6 +481,10 @@ export class RealityStrikeEngine {
     this.shotsFired = 0;
     this.shotsHit = 0;
     this.victory = false;
+    this.elapsedSec = 0;
+    this.targetDistanceMeters = null;
+    this.joystickX = 0;
+    this.joystickY = 0;
 
     this.yaw = 0;
     this.pitch = 0;
@@ -901,15 +916,23 @@ export class RealityStrikeEngine {
     this.emitHud();
   }
 
+  public setJoystickInput(nx: number, ny: number): void {
+    this.joystickX = THREE.MathUtils.clamp(nx, -1, 1);
+    this.joystickY = THREE.MathUtils.clamp(ny, -1, 1);
+  }
+
   private updateCrosshairLock(): void {
     if (this.phase !== 'playing' || this.hitboxes.length === 0) {
       this.crosshairLocked = false;
+      this.targetDistanceMeters = null;
       return;
     }
     _ndc.set(0, 0);
     this.raycaster.setFromCamera(_ndc, this.camera);
     const hits = this.raycaster.intersectObjects(this.hitboxes, false);
     this.crosshairLocked = hits.length > 0;
+    this.targetDistanceMeters =
+      hits.length > 0 ? Math.round(hits[0].distance * 10) / 10 : null;
   }
 
   private tick = (): void => {
@@ -985,7 +1008,9 @@ export class RealityStrikeEngine {
   }
 
   private updateGameplay(dt: number): void {
-    // Keyboard aiming support (WASD / Arrow keys)
+    this.elapsedSec += dt;
+
+    // Keyboard & virtual thumbstick aiming support
     const keyTurnSpeed = 1.9 * this.aimSensitivity;
     if (this.keysPressed.has('ArrowLeft') || this.keysPressed.has('KeyA')) {
       this.targetYaw += keyTurnSpeed * dt;
@@ -998,6 +1023,14 @@ export class RealityStrikeEngine {
     }
     if (this.keysPressed.has('ArrowDown') || this.keysPressed.has('KeyS')) {
       this.targetPitch = Math.max(-Math.PI * 0.42, this.targetPitch - keyTurnSpeed * 0.75 * dt);
+    }
+    if (Math.abs(this.joystickX) > 0.05 || Math.abs(this.joystickY) > 0.05) {
+      this.targetYaw -= this.joystickX * keyTurnSpeed * dt;
+      this.targetPitch = THREE.MathUtils.clamp(
+        this.targetPitch - this.joystickY * keyTurnSpeed * 0.75 * dt,
+        -Math.PI * 0.42,
+        Math.PI * 0.42
+      );
     }
 
     // Apply camera orientation (Gyro on mobile AR, damped yaw/pitch on desktop)
@@ -1275,6 +1308,8 @@ export class RealityStrikeEngine {
       accuracy: computeAccuracy(this.shotsHit, this.shotsFired),
       victory: this.victory,
       crosshairLocked: this.crosshairLocked,
+      targetDistanceMeters: this.targetDistanceMeters,
+      elapsedSec: this.elapsedSec,
     };
   }
 

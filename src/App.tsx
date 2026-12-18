@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { DeviceCompatibilityReport, probeDeviceCompatibility } from './ar/arCapabilities';
+import { tryEnterFullscreenAndLockLandscape } from './ar/cameraController';
 import { soundEngine } from './audio/soundEngine';
 import { GameHUD } from './components/GameHUD';
 import {
@@ -10,13 +11,29 @@ import {
   UnitySourceModal,
   UserSettings,
 } from './components/GameModals';
+import { LoadingTransition } from './components/LoadingTransition';
+import { ModeSelectScreen } from './components/ModeSelectScreen';
+import {
+  LobbyPlayer,
+  MultiplayerScreens,
+  MultiplayerView,
+} from './components/MultiplayerScreens';
+import { RotateDeviceOverlay } from './components/RotateDeviceOverlay';
 import { TitleScreen } from './components/TitleScreen';
-import { GameMode } from './game/rules';
+import { GameMode, isLandscapeViewport } from './game/rules';
 import {
   FloatingDamageEvent,
   HudSnapshot,
   RealityStrikeEngine,
 } from './three/RealityStrikeEngine';
+
+type MenuRoute =
+  | 'main'
+  | 'mode_select'
+  | 'mp_home'
+  | 'mp_create'
+  | 'mp_join'
+  | 'mp_lobby';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
@@ -44,7 +61,32 @@ const INITIAL_HUD: HudSnapshot = {
   accuracy: 0,
   victory: false,
   crosshairLocked: false,
+  targetDistanceMeters: null,
+  elapsedSec: 0,
 };
+
+const PROFILE_STORAGE_KEY = 'reality_strike_profile_v1';
+
+interface OperatorProfile {
+  username: string;
+  totalXp: number;
+  currency: number;
+}
+
+function readProfile(): OperatorProfile {
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return { username: 'Vanguard_01', totalXp: 13450, currency: 2450 };
+    const parsed = JSON.parse(raw) as Partial<OperatorProfile>;
+    return {
+      username: parsed.username || 'Vanguard_01',
+      totalXp: Number(parsed.totalXp) || 13450,
+      currency: Number(parsed.currency) || 2450,
+    };
+  } catch {
+    return { username: 'Vanguard_01', totalXp: 13450, currency: 2450 };
+  }
+}
 
 function readBestScores(): Record<GameMode, number> {
   try {
@@ -65,10 +107,21 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const engineRef = useRef<RealityStrikeEngine | null>(null);
+  const lastPhaseRef = useRef<HudSnapshot['phase']>('title');
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [selectedMode, setSelectedMode] = useState<GameMode>('survival');
+  const [menuRoute, setMenuRoute] = useState<MenuRoute>('main');
+  const [squadPlayers, setSquadPlayers] = useState<LobbyPlayer[]>([]);
   const [bestScores, setBestScores] = useState<Record<GameMode, number>>(readBestScores);
+  const [profile, setProfile] = useState<OperatorProfile>(readProfile);
+
+  const [isLoadingMatch, setIsLoadingMatch] = useState(false);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? !isLandscapeViewport(window.innerWidth, window.innerHeight)
+      : false
+  );
 
   const [damagePopups, setDamagePopups] = useState<FloatingDamageEvent[]>([]);
   const [hitMarkerState, setHitMarkerState] = useState({ active: false, isKill: false, key: 0 });
@@ -87,6 +140,22 @@ export default function App() {
   >('none');
   const [compatReport, setCompatReport] = useState<DeviceCompatibilityReport | null>(null);
   const [compatLoading, setCompatLoading] = useState(false);
+
+  // Global portrait detection & automatic restoration on landscape return
+  useEffect(() => {
+    const checkOrientation = () => {
+      setIsPortrait(!isLandscapeViewport(window.innerWidth, window.innerHeight));
+    };
+    checkOrientation();
+    window.addEventListener('resize', checkOrientation);
+    window.addEventListener('orientationchange', checkOrientation);
+    window.screen?.orientation?.addEventListener('change', checkOrientation);
+    return () => {
+      window.removeEventListener('resize', checkOrientation);
+      window.removeEventListener('orientationchange', checkOrientation);
+      window.screen?.orientation?.removeEventListener('change', checkOrientation);
+    };
+  }, []);
 
   const handleDamagePopup = useCallback((popup: FloatingDamageEvent) => {
     setDamagePopups((prev) => [...prev.slice(-7), popup]);
@@ -112,9 +181,29 @@ export default function App() {
     const engine = new RealityStrikeEngine(mountEl, videoEl, {
       onHudUpdate: (snapshot) => {
         setHud(snapshot);
-        if (snapshot.phase === 'gameover' || snapshot.phase === 'title') {
+        if (snapshot.phase === 'gameover' && lastPhaseRef.current !== 'gameover') {
+          setBestScores(readBestScores());
+          if (snapshot.score > 0) {
+            setProfile((prev) => {
+              const gainedXp = Math.max(50, Math.round(snapshot.score * 0.2));
+              const gainedCredits = Math.max(25, Math.round(snapshot.score * 0.08));
+              const next: OperatorProfile = {
+                ...prev,
+                totalXp: prev.totalXp + gainedXp,
+                currency: prev.currency + gainedCredits,
+              };
+              try {
+                localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(next));
+              } catch {
+                // Ignore storage failures
+              }
+              return next;
+            });
+          }
+        } else if (snapshot.phase === 'title') {
           setBestScores(readBestScores());
         }
+        lastPhaseRef.current = snapshot.phase;
       },
       onDamagePopup: handleDamagePopup,
       onHitMarker: handleHitMarker,
@@ -139,7 +228,6 @@ export default function App() {
     };
   }, [handleDamagePopup, handleHitMarker]);
 
-  // Sync settings to engine and audio synthesizer
   useEffect(() => {
     soundEngine.setMuted(muted);
     soundEngine.setVolume(settings.volume);
@@ -150,26 +238,42 @@ export default function App() {
     });
   }, [muted, settings]);
 
-  const handleStart = useCallback(
-    (mode: GameMode) => {
+  const launchMatch = useCallback(
+    (mode: GameMode, teammates: LobbyPlayer[] = []) => {
       soundEngine.unlock();
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       setActiveModal('none');
       setSelectedMode(mode);
-      engineRef.current?.startGame(mode);
+      setSquadPlayers(teammates);
+      setIsLoadingMatch(true);
+
+      // Opportunistically request landscape lock on mobile browsers that support it
+      if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+        tryEnterFullscreenAndLockLandscape().catch(() => {});
+      }
+
+      window.setTimeout(() => {
+        setIsLoadingMatch(false);
+        engineRef.current?.startGame(mode);
+      }, 420);
     },
     []
   );
 
-  // Title Enter/Space shortcut + M mute shortcut
+  // Keyboard shortcuts across title/mode-select/playing
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (hud.phase === 'title' && activeModal === 'none') {
+      if (hud.phase === 'title' && activeModal === 'none' && !isLoadingMatch) {
         if (e.code === 'Enter' || e.code === 'Space') {
-          e.preventDefault();
-          handleStart(selectedMode);
+          if (menuRoute === 'main') {
+            e.preventDefault();
+            setMenuRoute('mode_select');
+          } else if (menuRoute === 'mode_select') {
+            e.preventDefault();
+            launchMatch(selectedMode);
+          }
         }
       } else if (hud.phase === 'playing' && e.code === 'KeyM') {
         setMuted((m) => !m);
@@ -177,7 +281,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.phase, activeModal, selectedMode, handleStart]);
+  }, [hud.phase, activeModal, isLoadingMatch, menuRoute, selectedMode, launchMatch]);
 
   const handleOpenCompatibility = async () => {
     setActiveModal('compatibility');
@@ -187,9 +291,18 @@ export default function App() {
     setCompatLoading(false);
   };
 
+  const mpViewMap: Record<string, MultiplayerView> = {
+    mp_home: 'home',
+    mp_create: 'create',
+    mp_join: 'join',
+    mp_lobby: 'lobby',
+  };
+
+  const playerLevel = Math.floor(profile.totalXp / 1000) + 1;
+
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#060b14]">
-      {/* Live Rear Camera Passthrough Feed (visible beneath transparent WebGL canvas when active) */}
+    <div className="relative w-full h-full overflow-hidden bg-[#080A0F]">
+      {/* Live Rear Camera Passthrough Feed */}
       <video
         ref={videoRef}
         playsInline
@@ -206,24 +319,68 @@ export default function App() {
         className="fixed inset-0 w-full h-full z-10"
       />
 
-      {/* Title Screen */}
-      {hud.phase === 'title' && (
-        <TitleScreen
-          selectedMode={selectedMode}
-          bestScores={bestScores}
-          onSelectMode={setSelectedMode}
-          onStart={handleStart}
-          onOpenSettings={() => setActiveModal('settings')}
-          onOpenCompatibility={handleOpenCompatibility}
-          onOpenUnitySource={() => setActiveModal('unity')}
+      {/* Landscape Title / Mode Selection / Multiplayer Screens */}
+      {hud.phase === 'title' && !isLoadingMatch && (
+        <>
+          {menuRoute === 'main' && (
+            <TitleScreen
+              username={profile.username}
+              totalXp={profile.totalXp}
+              currency={profile.currency}
+              onPlayClick={() => setMenuRoute('mode_select')}
+              onMultiplayerClick={() => setMenuRoute('mp_home')}
+              onTrainingClick={() => launchMatch('training')}
+              onSettingsClick={() => setActiveModal('settings')}
+              onCompatibilityClick={handleOpenCompatibility}
+              onUnitySourceClick={() => setActiveModal('unity')}
+            />
+          )}
+
+          {menuRoute === 'mode_select' && (
+            <ModeSelectScreen
+              selectedMode={selectedMode}
+              bestScores={bestScores}
+              onSelectMode={setSelectedMode}
+              onLaunch={(m) => launchMatch(m)}
+              onBack={() => setMenuRoute('main')}
+            />
+          )}
+
+          {menuRoute in mpViewMap && (
+            <MultiplayerScreens
+              view={mpViewMap[menuRoute]}
+              username={profile.username}
+              playerLevel={playerLevel}
+              onChangeView={(nextView) => {
+                const routeMap: Record<MultiplayerView, MenuRoute> = {
+                  home: 'mp_home',
+                  create: 'mp_create',
+                  join: 'mp_join',
+                  lobby: 'mp_lobby',
+                };
+                setMenuRoute(routeMap[nextView]);
+              }}
+              onBackToMenu={() => setMenuRoute('main')}
+              onStartSquadMatch={(mode, teammates) => launchMatch(mode, teammates)}
+            />
+          )}
+        </>
+      )}
+
+      {/* Loading / Calibration Transition Screen */}
+      {isLoadingMatch && (
+        <LoadingTransition
+          mode={selectedMode}
+          isSquadMatch={squadPlayers.length > 0}
         />
       )}
 
-      {/* Active Gameplay HUD */}
-      {hud.phase === 'playing' && (
+      {/* Active Landscape AR Gameplay HUD */}
+      {hud.phase === 'playing' && !isLoadingMatch && (
         <GameHUD
           hud={hud}
           muted={muted}
+          squadPlayers={squadPlayers}
           damagePopups={damagePopups}
           hitMarkerState={hitMarkerState}
           warningBanner={warningBanner}
@@ -234,24 +391,37 @@ export default function App() {
           onRequestLiveCamera={() => {
             engineRef.current?.enableLiveCameraManually();
           }}
+          onJoystickMove={(nx, ny) => {
+            engineRef.current?.setJoystickInput(nx, ny);
+          }}
         />
       )}
 
-      {/* Pause Modal */}
+      {/* Pause Modal (Landscape) */}
       {hud.phase === 'paused' && (
         <PauseModal
+          hud={hud}
           onResume={() => engineRef.current?.resumeGame()}
-          onRestart={() => handleStart(hud.mode)}
-          onQuitToTitle={() => engineRef.current?.returnToTitle()}
+          onRestart={() => launchMatch(hud.mode, squadPlayers)}
+          onOpenSettings={() => setActiveModal('settings')}
+          onQuitToTitle={() => {
+            setSquadPlayers([]);
+            setMenuRoute('main');
+            engineRef.current?.returnToTitle();
+          }}
         />
       )}
 
-      {/* Victory / Game Over Modal */}
+      {/* Match Results Modal (Landscape) */}
       {hud.phase === 'gameover' && (
         <GameOverModal
           hud={hud}
-          onPlayAgain={() => handleStart(hud.mode)}
-          onQuitToTitle={() => engineRef.current?.returnToTitle()}
+          onPlayAgain={() => launchMatch(hud.mode, squadPlayers)}
+          onQuitToTitle={() => {
+            setSquadPlayers([]);
+            setMenuRoute('main');
+            engineRef.current?.returnToTitle();
+          }}
         />
       )}
 
@@ -275,6 +445,9 @@ export default function App() {
       {activeModal === 'unity' && (
         <UnitySourceModal onClose={() => setActiveModal('none')} />
       )}
+
+      {/* Dedicated Portrait Guard Overlay (ROTATE YOUR DEVICE) */}
+      {isPortrait && <RotateDeviceOverlay />}
     </div>
   );
 }
